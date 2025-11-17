@@ -3,7 +3,7 @@
 var bankAccountId = BankAccountId.New();
 var client = new Client("John Doe");
 
-BankAccount state = new BankAccount.NewAccount();
+BankAccount state = new BankAccount();
 
 var commands = new BankAccountCommand[]
 {
@@ -76,33 +76,56 @@ public enum BankAccountError
     InvalidCommand
 }
 
-// Aggregate state (immutable)
-public abstract record BankAccount(BankAccountId? Id = null)
+public enum BankAccountState
 {
-    //States
-    public record NewAccount(BankAccountId? Id = null) : BankAccount(Id);
-    public record OpenedAccount(BankAccountId? Id, Client Client, Money Balance, DateTime OpenDate): BankAccount(Id);
-    public record ClosedAccount(BankAccountId? Id, Client Client, Money Balance, DateTime OpenDate, DateTime CloseDate) : BankAccount(Id);
+    New,
+    Opened,
+    Closed
+}
 
-    // Command handling
+// Aggregate state (immutable)
+public record BankAccount
+{
+    public BankAccount()
+    {
+        State = BankAccountState.New;
+    }
+    public BankAccount(BankAccountId? id, Client client, Money balance, DateTime openDate, DateTime? closeDate = null)
+    {
+        Id = id;
+        State = closeDate is not null ? BankAccountState.Closed : BankAccountState.Opened;
+        Client = client;
+        Balance = balance;
+        OpenDate = openDate;
+        CloseDate = closeDate;
+    }
+
+    public BankAccountState State { get; set; }
+    public BankAccountId? Id { get; set; }
+    public Client? Client { get; set; }
+    public Money? Balance { get; set; }
+    public DateTime? OpenDate { get; set; }
+    public DateTime? CloseDate { get; set; }
+    
     public Result<List<BankAccountEvent>, BankAccountError> Execute(BankAccountCommand command)
     {
         return (this, command) switch
         {
-            (NewAccount _, OpenBankAccount ob) => new Ok([ new BankAccountOpened(ob.Id, ob.Client, ob.Balance, ob.OpenDate) ]),
+            ({ State: BankAccountState.New}, OpenBankAccount ob) => new Ok([ new BankAccountOpened(ob.Id, ob.Client, ob.Balance, ob.OpenDate) ]),
 
-            (NewAccount _, CloseBankAccount or Deposit or Withdraw _) => new Err(BankAccountError.BankAccountNotOpen),
-            (OpenedAccount _, OpenBankAccount _) => new Err(BankAccountError.AlreadyOpened),
+            ({ State: BankAccountState.New}, CloseBankAccount or Deposit or Withdraw _) => new Err(BankAccountError.BankAccountNotOpen),
+            
+            ({ State: BankAccountState.Opened}, OpenBankAccount _) => new Err(BankAccountError.AlreadyOpened),
 
-            (OpenedAccount opened, Deposit dep) => new Ok([ new MoneyDeposited(opened.Id.Value, dep.Amount) ]),
-            (OpenedAccount opened, Withdraw w) => opened.Balance.Value >= w.Amount.Value
+            ({ State: BankAccountState.Opened} opened, Deposit dep) => new Ok([ new MoneyDeposited(opened.Id.Value, dep.Amount) ]),
+            ({ State: BankAccountState.Opened} opened, Withdraw w) => opened.Balance.Value.Value >= w.Amount.Value
                 ? new Ok([ new MoneyWithdrawn(opened.Id.Value, w.Amount) ])
                 : new Err(BankAccountError.InsufficientBalance),
 
-            (OpenedAccount opened, CloseBankAccount cb)  => new Ok([ new BankAccountClosed(opened.Id.Value, cb.CloseDate) ]),
+            ({ State: BankAccountState.Opened} opened, CloseBankAccount cb)  => new Ok([ new BankAccountClosed(opened.Id.Value, cb.CloseDate) ]),
 
-            (ClosedAccount _, OpenBankAccount _) => new Err(BankAccountError.AccountClosed),
-            (ClosedAccount _, CloseBankAccount or Deposit or Withdraw _) => new Err(BankAccountError.AccountClosed),
+            ({ State: BankAccountState.Closed} _, OpenBankAccount _) => new Err(BankAccountError.AccountClosed),
+            ({ State: BankAccountState.Closed} _, CloseBankAccount or Deposit or Withdraw _) => new Err(BankAccountError.AccountClosed),
             _ => new Err(BankAccountError.InvalidCommand)
         };
     }
@@ -112,10 +135,10 @@ public abstract record BankAccount(BankAccountId? Id = null)
     {
         return (this, ev) switch
         {
-            (NewAccount _, BankAccountOpened opened) => new OpenedAccount(opened.Id, opened.Client, opened.Balance, opened.OpenDate),
-            (OpenedAccount opened, BankAccountClosed closed) => new ClosedAccount(opened.Id, opened.Client, opened.Balance, opened.OpenDate, closed.CloseDate),
-            (OpenedAccount opened, MoneyDeposited dep) => new OpenedAccount(opened.Id, opened.Client, opened.Balance + dep.Amount, opened.OpenDate),
-            (OpenedAccount opened, MoneyWithdrawn w) => new OpenedAccount(opened.Id, opened.Client, opened.Balance - w.Amount, opened.OpenDate),
+            ({ State: BankAccountState.New} _, BankAccountOpened opened) => new BankAccount(opened.Id, opened.Client, opened.Balance, opened.OpenDate),
+            ({ State: BankAccountState.Opened} opened, BankAccountClosed closed) => new BankAccount(opened.Id, opened.Client, opened.Balance.Value, opened.OpenDate.Value, closed.CloseDate),
+            ({ State: BankAccountState.Opened} opened, MoneyDeposited dep) => new BankAccount(opened.Id, opened.Client, opened.Balance.Value + dep.Amount, opened.OpenDate.Value),
+            ({ State: BankAccountState.Opened} opened, MoneyWithdrawn w) => new BankAccount(opened.Id, opened.Client, opened.Balance.Value - w.Amount, opened.OpenDate.Value),
             // Any other event/state combos are no-ops and return current state
             _ => this
         };
